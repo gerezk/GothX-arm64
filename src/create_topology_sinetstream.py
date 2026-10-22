@@ -20,6 +20,9 @@ from constants import (
     STEEL_BROKER_AUTH_NAME,
     MQTT_CLOUD_TLS_NAME,
     NEIGH_BROKER_PLAIN_NAME,
+    SINETSTREAM_ZOOKEEPER_IP,
+    SINETSTREAM_KAFKA_IP,
+    SINETSTREAM_CONNECT_IP
 )
 from config_sinetstream import PROJECT_NAME
 from config_topology import config_topology_propositions, ConfigTopo
@@ -115,9 +118,6 @@ def create_configure_sinetstream_nodes(
 
     kafka_connect_name = f"sinetstream-connect-kafka-1"
 
-    zookeeper_ip = "192.168.15.10"
-    kafka_ip = "192.168.15.11"
-    connect_ip = "192.168.15.12"
     client_connect_ip = "192.168.15.13"
     n_gateway = "192.168.0.1"
     sinet_stream_nodes = {}
@@ -142,7 +142,7 @@ def create_configure_sinetstream_nodes(
     # DO NOT modify tuples'order to keep the right binding between node_name and ip
     for name, ip in zip(
         tuple(f"{template_name}-1" for template_name in ss_templates_names),
-        (zookeeper_ip, kafka_ip, connect_ip, client_connect_ip),
+        (SINETSTREAM_ZOOKEEPER_IP, SINETSTREAM_KAFKA_IP, SINETSTREAM_CONNECT_IP, client_connect_ip),
     ):
         set_node_network_interfaces(
             server,
@@ -159,10 +159,10 @@ def create_configure_sinetstream_nodes(
     kafka_env = environment_string_to_dict(
         get_docker_node_environment(server, project, node_id)
     )
-    kafka_env["KAFKA_ZOOKEEPER_CONNECT"] = f"{zookeeper_ip}:2181"
+    kafka_env["KAFKA_ZOOKEEPER_CONNECT"] = f"{SINETSTREAM_ZOOKEEPER_IP}:2181"
     kafka_env[
         "KAFKA_ADVERTISED_LISTENERS"
-    ] = f"PLAINTEXT://{kafka_ip}:9092,PLAINTEXT_HOST://localhost:29092"
+    ] = f"PLAINTEXT://{SINETSTREAM_KAFKA_IP}:9092,PLAINTEXT_HOST://localhost:29092"
     update_docker_node_environment(
         server,
         project,
@@ -174,8 +174,8 @@ def create_configure_sinetstream_nodes(
     connect_env = environment_string_to_dict(
         get_docker_node_environment(server, project, node_id)
     )
-    connect_env["CONNECT_BOOTSTRAP_SERVERS"] = f"{kafka_ip}:9092"
-    connect_env["CONNECT_ZOOKEEPER_CONNECT"] = f"{zookeeper_ip}:2181"
+    connect_env["CONNECT_BOOTSTRAP_SERVERS"] = f"{SINETSTREAM_KAFKA_IP}:9092"
+    connect_env["CONNECT_ZOOKEEPER_CONNECT"] = f"{SINETSTREAM_ZOOKEEPER_IP}:2181"
     update_docker_node_environment(
         server, project, node_id, environment_dict_to_string(connect_env)
     )

@@ -3,9 +3,10 @@
 set -x
 
 gns3() {
-  sudo add-apt-repository ppa:gns3/ppa
   sudo apt update
-  sudo apt install gns3-gui gns3-server
+  python3 -m venv ~/gns3-venv
+  source ~/gns3-venv/bin/activate
+  pip install gns3-server==2.2.61
 }
 docker() {
   for pkg in docker.io docker-doc docker-compose docker-compose-v2 podman-docker containerd runc; do sudo apt-get remove $pkg; done
@@ -26,6 +27,32 @@ docker() {
   sudo groupadd docker
   sudo usermod -aG docker $USER
   newgrp docker
+}
+libvirt() {
+  sudo apt update
+  sudo apt install -y libvirt-daemon-system libvirt-clients qemu-kvm bridge-utils
+}
+ubridge() {
+  # must be executed in repo directory
+  sudo apt update
+  sudo apt install -y git build-essential libpcap-dev libcap2-bin
+
+  if [ ! -d ubridge/.git ]; then
+    git clone https://github.com/GNS3/ubridge.git ubridge || exit 1
+  fi
+
+  cd ubridge || return 1
+
+  git fetch --tags origin
+  git checkout --detach v1.2.3
+
+  make
+  sudo make install
+
+  # create uBridge group
+  if ! getent group ubridge >/dev/null; then
+    sudo groupadd ubridge
+  fi
 }
 packages() {
   sudo apt install make wget python3 konsole

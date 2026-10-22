@@ -1,6 +1,7 @@
 import time
 
 from gns3utils import *
+from constants import SINETSTREAM_ZOOKEEPER_IP, SINETSTREAM_KAFKA_IP
 
 
 class AttackArguments:
@@ -114,11 +115,8 @@ def start_sinetstream_nodes(
 
     def start_special_sinetstream_nodes(special_nodes: dict[str, Any]):
         for node_name in special_nodes.keys():
-            if special_nodes[node_name]["status"] != "started":
-                print("starting node ", node_name)
-                start_node(
-                    server, project, special_nodes[node_name]["node_id"], sleep_time=1
-                )
+            print("starting node ", node_name)
+            start_node(server, project, special_nodes[node_name]["node_id"], sleep_time=1)
 
     sinetstream_nodes = {
         node["name"]: node
@@ -144,6 +142,8 @@ def start_sinetstream_nodes(
     if linked_switch.status != "started":
         print(f"starting {linked_switch}")
         start_node(server, project, linked_switch.node_id, sleep_time=3)
+
+    push_sinetstream_env(server, project, sinetstream_nodes)
     start_special_sinetstream_nodes(sinetstream_nodes)
 
     start_node(server, project, mqtt_broker_sinet["node_id"], sleep_time=1)
@@ -192,6 +192,24 @@ def start_sinetstream_nodes(
     return sinetstream_nodes
 
 
+def push_sinetstream_env(server, project, sinetstream_nodes):
+    kafka_node_id = sinetstream_nodes["sinetstream-kafka-broker-1"]["node_id"]
+    kafka_env = environment_string_to_dict(
+        get_docker_node_environment(server, project, kafka_node_id)
+    )
+    kafka_env["KAFKA_ZOOKEEPER_CONNECT"] = f"{SINETSTREAM_ZOOKEEPER_IP}:2181"
+    kafka_env["KAFKA_ADVERTISED_LISTENERS"] = f"PLAINTEXT://{SINETSTREAM_KAFKA_IP}:9092,PLAINTEXT_HOST://localhost:29092"
+    update_docker_node_environment(server, project, kafka_node_id, environment_dict_to_string(kafka_env))
+
+    connect_node_id = sinetstream_nodes["sinetstream-connect-kafka-1"]["node_id"]
+    connect_env = environment_string_to_dict(
+        get_docker_node_environment(server, project, connect_node_id)
+    )
+    connect_env["CONNECT_BOOTSTRAP_SERVERS"] = f"{SINETSTREAM_KAFKA_IP}:9092"
+    connect_env["CONNECT_ZOOKEEPER_CONNECT"] = f"{SINETSTREAM_ZOOKEEPER_IP}:2181"
+    update_docker_node_environment(server, project, connect_node_id, environment_dict_to_string(connect_env))
+
+
 def rce_on_connect(
     server,
     project,
@@ -224,12 +242,19 @@ def rce_on_connect(
 def client_delete_previous_connectors(
     server: Server, project: ProjectGNS3, client_connect_id: str, connect_ip: str
 ):
+    """POSIX-compatible shell loop. Was previously Bash-only syntax."""
     print("remove all previous connectors")
     cmd = """
-    IFS=',' read -ra sources <<< "$(curl -s "http://CONNECT_IP:8083/connectors/" | tr -d '[]"')"; for source in "${sources[@]}"; do curl -X DELETE "http://CONNECT_IP:8083/connectors/$source"; done
-    """.strip().replace(
-        "CONNECT_IP", connect_ip
-    )
+    curl -fsS "http://CONNECT_IP:8083/connectors/" |
+    tr -d '[]" ' |
+    tr ',' '\\n' |
+    while IFS= read -r source; do
+        if [ -n "$source" ]; then
+            curl -fsS -X DELETE "http://CONNECT_IP:8083/connectors/$source"
+        fi
+    done
+    """.strip().replace("CONNECT_IP", connect_ip)
+
     send_command_via_container(server, project, client_connect_id, cmd)
 
 

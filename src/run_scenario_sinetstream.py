@@ -121,6 +121,7 @@ def start_nodes_and_capture(
     iot_devices: Dict[str, Dict[str, str]],
 ):
     router_ids = start_all_routers(server, project, sleeptime=1)
+
     start_all_switches(server, project)
 
     all_iot = get_nodes_id_by_name_regexp(
@@ -197,6 +198,19 @@ def start_nodes_and_capture(
                 re.compile(".*zookeeper.*", re.IGNORECASE),
                 re.compile(switch_name, re.IGNORECASE),
             )
+
+    #  Push DNS host entries again; helpful if a scenario crashes and need to rerun
+    #  Hardcodes the four vars in EXTRA_HOSTS regardless if the zones actually exist in the topology
+    EXTRA_HOSTS = {
+        STEEL_BROKER_AUTH_NAME[0]: STEEL_BROKER_AUTH_NAME[1],
+        NEIGH_BROKER_PLAIN_NAME[0]: NEIGH_BROKER_PLAIN_NAME[1],
+        MQTT_CLOUD_TLS_NAME[0]: MQTT_CLOUD_TLS_NAME[1],
+        NTP_CLOUD_NAME[0]: NTP_CLOUD_NAME[1],
+    }
+    dns_node = list(filter(lambda n: re.search(re.compile(r"dns", re.IGNORECASE), n.name), all_iot))[0]
+    update_docker_node_extrahosts(
+        server, project, dns_node.id, extrahosts_dict_to_string(EXTRA_HOSTS)
+    )
 
     dns_id: str = list(
         filter(lambda n: re.search(re.compile(r"dns", re.IGNORECASE), n.name), all_iot)

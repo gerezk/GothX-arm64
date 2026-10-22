@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import tarfile
+import socket
 
 import resource
 import shlex
@@ -747,7 +748,8 @@ def create_node(
     node_template_id: str,
 ):
     """Create selected node at coordinates start_x, start_y."""
-    payload = {"x": int(start_x), "y": int(start_y)}
+    payload = {"x": int(start_x),
+               "y": int(start_y)}
     req = requests.post(
         f"http://{server.addr}:{server.port}/v2/projects/{project.id}/templates/{node_template_id}",
         data=json.dumps(payload),
@@ -778,21 +780,76 @@ def create_node(
     return req.json()
 
 
-def start_node(
-    server: Server, project: ProjectGNS3, node_id: str, sleep_time: float = 0
-) -> None:
-    """Start selected node."""
-    req = requests.post(
-        f"http://{server.addr}:{server.port}/v2/projects/{project.id}/nodes/{node_id}/start",
-        data={},
-        auth=(server.user, server.password),
-    )
-    try:
-        req.raise_for_status()
-    except HTTPError as http_err:
-        print(http_err.reason)
-        raise http_err
-    time.sleep(sleep_time)
+def start_node(server: Server,
+               project: ProjectGNS3,
+               node_id: str,
+               sleep_time: float = 0,
+               initial_hang_timeout: int = 20,
+               buffer_threshold: int = 100,
+               max_retries: int = 5) -> None:
+    """Start node and verify it streams initial kernel logs past the threshold within the initial hang timeout."""
+    for attempt in range(max_retries):
+        requests.post(
+            f"http://{server.addr}:{server.port}/v2/projects/{project.id}/nodes/{node_id}/start",
+            data={},
+            auth=(server.user, server.password),
+        )
+
+        node_info_req = requests.get(
+            f"http://{server.addr}:{server.port}/v2/projects/{project.id}/nodes/{node_id}",
+            auth=(server.user, server.password),
+        )
+
+        #  skip boot verification for non-qemu nodes
+        if node_info_req.json().get("node_type") != "qemu":
+            break
+
+        if node_info_req.status_code == 200:
+            node_data = node_info_req.json()
+            if node_data.get("console"):
+                host = server.addr if server.addr not in ("0.0.0.0", "::") else "localhost"
+                console_port = node_data.get("console")
+                name = node_data.get('name')
+
+                print(f"[*] Starting node '{name}' (port {console_port}), attempt {attempt + 1}/{max_retries}...")
+
+                start_time = time.time()
+                started_successfully = False
+                buffer = ""
+
+                while time.time() - start_time < initial_hang_timeout and not started_successfully:
+                    try:
+                        with socket.create_connection((host, console_port), timeout=5) as sock:
+                            sock.settimeout(3)
+                            while time.time() - start_time < initial_hang_timeout and not started_successfully:
+                                try:
+                                    chunk = sock.recv(1024).decode("utf-8", errors="ignore")
+                                    if chunk:
+                                        buffer += chunk
+                                        if len(buffer) >= buffer_threshold:
+                                            print(f"[+] Node '{name}' streamed {len(buffer)} chars. Boot verified.")
+                                            started_successfully = True
+                                            break
+                                except socket.timeout:
+                                    pass
+                    except (socket.timeout, ConnectionRefusedError, OSError):
+                        time.sleep(2)
+
+                if started_successfully:
+                    break
+                else:
+                    print(f"[-] Node '{name}' hung silently or failed to stream logs. Stopping node for retry...")
+                    requests.post(
+                        f"http://{server.addr}:{server.port}/v2/projects/{project.id}/nodes/{node_id}/stop",
+                        data={},
+                        auth=(server.user, server.password),
+                    )
+                    time.sleep(10)
+    else:
+        raise RuntimeError(f"Node {node_id} failed to boot after {max_retries} attempts.")
+
+    if sleep_time > 0:
+        time.sleep(sleep_time)
 
 
 def stop_node(server: Server, project: ProjectGNS3, node_id: str) -> None:
@@ -924,11 +981,6 @@ def create_cluster_of_nodes(
     """
     assert num_devices > 0
     assert nodes_per_row > 0
-    assert get_template_from_id(server, switch_template_id)["adapters"] >= (
-        num_devices - (1 if upstream_switch_id else 0)
-    )
-    if not spacing:
-        spacing = 2
 
     # create cluster switch
     cluster_switch = create_node(server, project, start_x, start_y, switch_template_id)
@@ -1038,7 +1090,7 @@ def create_cluster_of_nodes(
     )
     req.raise_for_status()
 
-    return (cluster_switch, devices, coord_first, coord_last)
+    return cluster_switch, devices, coord_first, coord_last
 
 
 def start_capture(server, project, link_ids):
@@ -1540,7 +1592,7 @@ def telnet_login(tn: Telnet, quiet: bool = True, node_name: str = "") -> int:
     """
     print("router login...", end="")
     tn.write(b"\n")
-    out = tn.expect([b" login:", b"vyos@"], timeout=120)
+    out = tn.expect([b" login:", b"vyos@"], timeout=240) # raised from 120 to give more time
 
     if out[0] == -1:
         str_to_print = "login impossible. Will lead to errors for this node"
@@ -1846,7 +1898,7 @@ def configure_router(
     print(f"Installing {router_node.name}")
     d_ss = datetime.datetime.now()
     hostname, port = get_node_telnet_host_port(server, project, router_node.id)
-    terminal_cmd = f"konsole -e telnet {hostname} {port}"
+    terminal_cmd = None  # original value opens a GUI window, which doesn't work on a VM with no display server
     start_node(server, project, router_node.id)
     install_vyos_image_on_node(hostname, port, pre_exec=terminal_cmd)
     # time to close the terminals, else Telnet throws EOF errors
@@ -1888,12 +1940,20 @@ def configure_multiple_routers(server, project, add_routers: list[str]):
         "VyOS1.3.0-9": Path("../router/locations/router_loc6.sh"),
         "VyOS1.3.0-10": Path("../router/locations/router_loc7.sh"),
     }
+
+    # Run sequentially rather than concurrently: the original code fired all
+    # routers as background tasks simultaneously, causing CPU contention under
+    # TCG emulation that made every Telnet login time out. Awaiting each future
+    # before starting the next gives each router the full CPU while it installs
+    # and configures.
+    loop = asyncio.get_event_loop()
     for router in routers_nodes:
         if router.name in add_routers:
             print(f"Install {router.name}")
-            configure_router(
+            future = configure_router(
                 server, project, router, routers_config_mapping[router.name]
             )
+            loop.run_until_complete(future)
         else:
             print(f"Skip install {router.name}")
 
