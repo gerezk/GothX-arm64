@@ -317,10 +317,12 @@ You can choose among various pre-configured topologies of different sizes.
 (venv) $ python3 create_topology_sinetstream.py sinetstream_big
 ```
 
+Succesfully creating the topology may require multiple attempts due to some failure with setting up the routers.
+
 Image shows topology `sinetstream_big` on GNS3 Graphical Interface
 ![topology image](./img/gns3_topology_sinetstream_big.png)
 
-Creating the `sinetstream_small` topology will take about 30 minutes, mostly due to setting up the routers.
+Creating the `sinetstream_small` topology will take about 15 minutes, if three routers can be concurrently set up.
 
 #### 6.1 Alternative B: Gotham topology
 

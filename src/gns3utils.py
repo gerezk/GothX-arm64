@@ -1151,7 +1151,7 @@ def start_all_nodes_by_name_regexp(
     started_ids = []
     if nodes:
         for node in nodes:
-            print(f"Starting {node.name}... ", end="", flush=True)
+         #   print(f"Starting {node.name}... ", end="", flush=True)
             if project.gns3fy_proj.get_node(name=node.name).status != "started":
                 # project.gns3fy_proj.get_node(node_id=node.id).start()
                 start_node(server, project, node.id)
@@ -1590,9 +1590,9 @@ def telnet_login(tn: Telnet, quiet: bool = True, node_name: str = "") -> int:
     :param node_name: Optional argument: name printed as error msg if login failed
     :return: 1 if error, 0 if login success
     """
-    print("router login...", end="")
+    print(f"router login...")
     tn.write(b"\n")
-    out = tn.expect([b" login:", b"vyos@"], timeout=240) # raised from 120 to give more time
+    out = tn.expect([b" login:", b"vyos@"], timeout=300) # raised from 120
 
     if out[0] == -1:
         str_to_print = "login impossible. Will lead to errors for this node"
@@ -1908,16 +1908,19 @@ def configure_router(
     configure_vyos_image_on_node(hostname, port, config_file, pre_exec=terminal_cmd)
     time.sleep(10)
     print(
-        f"router {router_node.name} took {(datetime.datetime.now() - d_ss).seconds} to be configured"
+        f"router {router_node.name} took {(datetime.datetime.now() - d_ss).seconds} seconds to be configured"
     )
 
 
-def configure_multiple_routers(server, project, add_routers: list[str]):
+def configure_multiple_routers(server, project, add_routers: list[str], max_concurrency: int = 3):
     """
+    Configures multiple routers using bounded concurrency via an asyncio semaphore
+    to prevent Telnet timeouts under QEMU emulation.
 
     :param server:
     :param project:
     :param add_routers: list with exact names of routers to configure
+    :param max_concurrency: maximum number of routers to configure simultaneously (default: 3)
     :return:
     """
     routers_nodes = get_nodes_id_by_name_regexp(
@@ -1925,6 +1928,7 @@ def configure_multiple_routers(server, project, add_routers: list[str]):
     )
     print(f"router_nodes {routers_nodes}")
     print(f"Going to configure {add_routers}")
+
     routers_config_mapping = {
         # backbone
         "VyOS1.3.0-1": Path("../router/backbone/router_north.sh"),
@@ -1941,21 +1945,21 @@ def configure_multiple_routers(server, project, add_routers: list[str]):
         "VyOS1.3.0-10": Path("../router/locations/router_loc7.sh"),
     }
 
-    # Run sequentially rather than concurrently: the original code fired all
-    # routers as background tasks simultaneously, causing CPU contention under
-    # TCG emulation that made every Telnet login time out. Awaiting each future
-    # before starting the next gives each router the full CPU while it installs
-    # and configures.
-    loop = asyncio.get_event_loop()
-    for router in routers_nodes:
+    semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def configure_worker(router):
         if router.name in add_routers:
-            print(f"Install {router.name}")
-            future = configure_router(
-                server, project, router, routers_config_mapping[router.name]
-            )
-            loop.run_until_complete(future)
+            async with semaphore:
+                print(f"Install {router.name}")
+                await configure_router(
+                    server, project, router, routers_config_mapping[router.name]
+                )
         else:
             print(f"Skip install {router.name}")
+
+    loop = asyncio.get_event_loop()
+    tasks = [configure_worker(router) for router in routers_nodes]
+    loop.run_until_complete(asyncio.gather(*tasks))
 
 
 def check_connectivity(
